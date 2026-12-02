@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Такси Сервис (SSE)</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 750px; margin: 20px auto; background: #f4f4f9; padding: 15px; }
+        .card { background: #fff; padding: 15px; border-radius: 8px; margin-bottom: 15px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        input, select, button { padding: 8px; margin: 4px 0; border-radius: 4px; border: 1px solid #ccc; }
+        button { background: #ffcc00; border: none; font-weight: bold; cursor: pointer; }
+        button:hover { background: #e6b800; }
+        .btn-danger { background: #ff4d4d; color: #fff; }
+        .btn-success { background: #28a745; color: #fff; }
+        .hidden { display: none; }
+        .item { border: 1px solid #eee; padding: 10px; margin-top: 8px; border-radius: 5px; background: #fafafa; }
+        #log { font-size: 12px; color: #555; max-height: 100px; overflow-y: auto; }
+    </style>
+</head>
+<body>
+    <h2>🚖 Такси Сервис</h2>
+
+    <div id="auth-box" class="card">
+        <h3>Вход / Регистрация</h3>
+        <input id="username" placeholder="Логин">
+        <input id="password" type="password" placeholder="Пароль">
+        <select id="role">
+            <option value="passenger">Пассажир</option>
+            <option value="driver">Водитель</option>
+        </select><br>
+        <button onclick="auth('/api/register')">Регистрация</button>
+        <button onclick="auth('/api/login')">Войти</button>
+    </div>
+
+    <div id="app-box" class="hidden">
+        <div class="card">
+            <b id="user-info"></b>
+            <button class="btn-danger" style="float:right" onclick="logout()">Выйти</button>
+        </div>
+
+        <div id="passenger-panel" class="card hidden">
+            <h3>Создать заказ</h3>
+            <input id="origin" placeholder="Откуда">
+            <input id="destination" placeholder="Куда">
+            <input id="price" type="number" placeholder="Цена">
+            <button onclick="createOrder()">Заказать</button>
+            <h3>Мои заказы</h3>
+            <div id="my-orders"></div>
+        </div>
+
+        <div id="driver-panel" class="card hidden">
+            <h3>Доступные заказы</h3>
+            <div id="avail-orders"></div>
+        </div>
+
+        <div class="card">
+            <b>События SSE в реальном времени:</b>
+            <div id="log"></div>
+        </div>
+    </div>
+    <script>
+        let token = localStorage.getItem('token');
+        let role = localStorage.getItem('role');
+        let username = localStorage.getItem('username');
+        let evtSource = null;
+
+        function log(msg) {
+            const box = document.getElementById('log');
+            box.innerHTML = `<div>[${new Date().toLocaleTimeString()}] ${msg}</div>` + box.innerHTML;
+        }
+
+        async function auth(url) {
+            const body = {
+                username: document.getElementById('username').value,
+                password: document.getElementById('password').value,
+                role: document.getElementById('role').value
+            };
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(body)
+            });
+            const data = await res.json();
+            if (!res.ok) return alert(data.detail || 'Ошибка');
+            localStorage.setItem('token', data.token);
+            localStorage.setItem('role', data.role);
+            localStorage.setItem('username', data.username);
+            location.reload();
+        }
+
+        function logout() {
+            localStorage.clear();
+            location.reload();
+        }
+
+        async function api(url, method = 'GET', body = null) {
+            const opts = { method, headers: {'Authorization': 'Bearer ' + token} };
+            if (body) {
+                opts.headers['Content-Type'] = 'application/json';
+                opts.body = JSON.stringify(body);
+            }
+            const res = await fetch(url, opts);
+            return res.json();
+        }
+
+        async function createOrder() {
+            await api('/api/orders', 'POST', {
+                origin: document.getElementById('origin').value,
+                destination: document.getElementById('destination').value,
+                price: +document.getElementById('price').value
+            });
+            loadData();
+        }
+
+        async function sendOffer(orderId) {
+            const price = prompt('Ваша цена:');
+            const eta = prompt('Время подачи (мин):');
+            if (!price || !eta) return;
+            const res = await api(`/api/orders/${orderId}/offers`, 'POST', {price: +price, eta_minutes: +eta});
+            if (res.detail) alert(res.detail);
+            loadData();
+        }
+
+        async function acceptOffer(orderId, offerId) {
+            await api(`/api/orders/${orderId}/accept/${offerId}`, 'POST');
+            loadData();
+        }
+
+        async function cancelOrder(orderId) {
+            await api(`/api/orders/${orderId}/cancel`, 'POST');
+            loadData();
+        }
+
+        async function completeOrder(orderId) {
+            await api(`/api/orders/${orderId}/complete`, 'POST');
+            loadData();
+        }
+
+        async function loadData() {
+            if (role === 'passenger') {
+                const orders = await api('/api/orders/my');
+                document.getElementById('my-orders').innerHTML = orders.map(o => `
+                    <div class="item">
+                        <b>#${o.id}: ${o.origin} → ${o.destination}</b> (${o.price} ₽) — <i>${o.status}</i>
+                        ${o.status === 'open' ? `<button class="btn-danger" onclick="cancelOrder(${o.id})">Отменить</button>` : ''}
+                        <div>${o.offers.map(off => `
+                            <div>Водитель <b>${off.driver_name}</b>: ${off.price} ₽, ${off.eta} мин
+                            ${o.status === 'open' ? `<button class="btn-success" onclick="acceptOffer(${o.id}, ${off.id})">Выбрать</button>` : ''}</div>
+                        `).join('')}</div>
+                    </div>
+                `).join('');
+            } else {
+                const orders = await api('/api/orders/available');
+                document.getElementById('avail-orders').innerHTML = orders.map(o => `
+                    <div class="item">
+                        <b>#${o.id}: ${o.origin} → ${o.destination}</b> (${o.price} ₽) — <i>${o.status}</i>
+                        ${o.status === 'open' && !o.already_offered ? `<button onclick="sendOffer(${o.id})">Откликнуться</button>` : ''}
+                        ${o.is_mine && o.status === 'assigned' ? `<button class="btn-success" onclick="completeOrder(${o.id})">Завершить</button>` : ''}
+                    </div>
+                `).join('');
+            }
+        }
+
+        if (token) {
+            document.getElementById('auth-box').classList.add('hidden');
+            document.getElementById('app-box').classList.remove('hidden');
+            document.getElementById('user-info').innerText = `${username} (${role})`;
+            document.getElementById(role === 'passenger' ? 'passenger-panel' : 'driver-panel').classList.remove('hidden');
+            loadData();
+
+            evtSource = new EventSource(`/api/events?token=${token}`);
+            ['order_created', 'new_offer', 'offer_accepted', 'order_closed', 'order_completed'].forEach(ev => {
+                evtSource.addEventListener(ev, e => {
+                    log(`Событие ${ev}: ${e.data}`);
+                    loadData();
+                });
+            });
+        }
+    </script>
+</body>
+</html>
